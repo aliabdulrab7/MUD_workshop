@@ -1,0 +1,316 @@
+// Jewelry Workshop — Prisma schema
+// Models derive from WORKSHOP_SYSTEM_SPEC.md and are extended to match the
+// richer data surfaced by the prototype UI (branches, technicians, priority,
+// multi-item orders, RTL names). Status enum refines the spec's 8 states
+// into the 9 states the UI already displays; transitions are validated
+// in server/src/workflow.js.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── Auth & organisation ──────────────────────────────────────────────
+
+enum Role {
+  SHOP
+  WORKSHOP
+  ADMIN
+}
+
+model User {
+  id                 String         @id @default(cuid())
+  email              String         @unique
+  passwordHash       String
+  name               String
+  role               Role
+  branchId           String?
+  branch             Branch?        @relation(fields: [branchId], references: [id])
+  technicianId       String?        @unique
+  technician         Technician?    @relation(fields: [technicianId], references: [id])
+  history            OrderHistory[]
+  isActive           Boolean        @default(true)
+  mustChangePassword Boolean        @default(false)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+}
+
+enum BranchType {
+  SHOP
+  WORKSHOP
+}
+
+// Branch registry. Per MULTI_BRANCH_SYSTEM.md the system supports multiple
+// SHOP branches but exactly one WORKSHOP (enforced in routes/admin/branches.js).
+model Branch {
+  id        String     @id
+  nameEn    String
+  nameAr    String
+  phone     String?
+  type      BranchType @default(SHOP)
+  location  String?
+  isActive  Boolean    @default(true)
+  users     User[]
+  orders    Order[]
+}
+
+model Technician {
+  id      String  @id @default(cuid())
+  nameEn  String
+  nameAr  String
+  skill   String
+  orders  Order[]
+  user    User?
+}
+
+// ── Customer & jewelry ───────────────────────────────────────────────
+
+model Customer {
+  id        String   @id @default(cuid())
+  name      String
+  nameAr    String?
+  phone     String
+  orders    Order[]
+  createdAt DateTime @default(now())
+
+  @@index([phone])
+}
+
+enum ItemType {
+  RING
+  BRACELET
+  NECKLACE
+  EARRINGS
+  PENDANT
+  WATCH
+  BAND
+  OTHER
+}
+
+enum Material {
+  GOLD
+  SILVER
+  PLATINUM
+  MIXED
+}
+
+model JewelryItem {
+  id          String    @id @default(cuid())
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  itemType    ItemType
+  material    Material  @default(GOLD)
+  weight      Float?
+  stoneType   String?
+  description String?
+  quantity    Int       @default(1)
+  intakeNotes String?
+  customerRequest String?
+}
+
+// ── Orders ───────────────────────────────────────────────────────────
+
+enum OrderStatus {
+  RECEIVED
+  INSPECTION
+  WAITING_APPROVAL
+  IN_REPAIR
+  QUALITY_CHECK
+  READY_FOR_RETURN
+  RETURNED_TO_SHOP
+  DELIVERED
+  CLOSED
+}
+
+// Priority levels per Docs/AUTO_PRIORITY_ENGINE.md. RUSH is kept as a legacy
+// alias (the original prototype used it) and is treated as HIGH internally.
+enum Priority {
+  LOW
+  NORMAL
+  RUSH
+  HIGH
+  URGENT
+}
+
+// Customer cost-approval state. Lives alongside `OrderStatus` so the main
+// workflow enum stays untouched. A diagnosis moves the order to
+// `WAITING_APPROVAL` (OrderStatus) and sets approvalStatus = PENDING; the
+// order cannot advance to IN_REPAIR until approvalStatus = APPROVED.
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REVISION_REQUESTED
+}
+
+model Order {
+  id            String           @id @default(cuid())
+  orderNumber   String           @unique
+  status        OrderStatus      @default(RECEIVED)
+  priority      Priority         @default(NORMAL)
+
+  customerId    String
+  customer      Customer         @relation(fields: [customerId], references: [id])
+
+  branchId      String
+  branch        Branch           @relation(fields: [branchId], references: [id])
+
+  technicianId  String?
+  technician    Technician?      @relation(fields: [technicianId], references: [id])
+
+  declaredValue Float?
+  intakeNotes   String?
+  workshopNotes String?
+  etaAt         DateTime?
+  quotedAt      DateTime?
+
+  // Auto-priority engine (Docs/AUTO_PRIORITY_ENGINE.md). priorityScore is
+  // recomputed on status change + on a schedule; priority (LOW/NORMAL/…)
+  // is derived from the score. Kept as separate fields so shops can still
+  // manually override priority while the engine maintains the score.
+  priorityScore Int      @default(0)
+
+  // Customer cost-approval. approvalToken is a random 32-byte hex string
+  // issued at diagnosis time and consumed on decision — never reused.
+  approvalStatus ApprovalStatus?
+  approvalToken  String?         @unique
+  approvedAt     DateTime?
+  rejectedAt     DateTime?
+  approvalNote   String?
+
+  items         JewelryItem[]
+  diagnosis     DiagnosisReport?
+  repair        RepairReport?
+  photos        Photo[]
+  services      OrderService[]
+  history       OrderHistory[]
+  messages      WhatsappMessage[]
+
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  @@index([status])
+  @@index([branchId])
+  @@index([technicianId])
+}
+
+model OrderService {
+  id       String @id @default(cuid())
+  orderId  String
+  order    Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  nameEn   String
+  nameAr   String?
+  price    Float
+}
+
+model OrderHistory {
+  id             String       @id @default(cuid())
+  orderId        String
+  order          Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status         OrderStatus
+  // Full audit context per Docs/PERMISSION_AND_WORKFLOW_GUARDS.md §8.
+  // previousStatus is null for the very first RECEIVED row on an order
+  // (there's no prior state) and for rows backfilled by the seed.
+  previousStatus OrderStatus?
+  role           Role?
+  note           String?
+  updatedById    String?
+  updatedBy      User?        @relation(fields: [updatedById], references: [id])
+  updatedAt      DateTime     @default(now())
+
+  @@index([orderId])
+}
+
+// ── Diagnosis & repair reports ───────────────────────────────────────
+
+model DiagnosisReport {
+  id                 String   @id @default(cuid())
+  orderId            String   @unique
+  order              Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  problem            String
+  solution           String
+  materialsRequired  String?
+  estimatedCost      Float
+  estimatedTimeHours Int
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model RepairReport {
+  id             String   @id @default(cuid())
+  orderId        String   @unique
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  workDone       String
+  materialsAdded String?
+  finalWeight    Float?
+  notes          String?
+  completedAt    DateTime @default(now())
+}
+
+// ── Photos ───────────────────────────────────────────────────────────
+
+enum PhotoType {
+  BEFORE_FRONT
+  BEFORE_BACK
+  BEFORE_DAMAGE
+  AFTER_FINAL
+}
+
+model Photo {
+  id         String    @id @default(cuid())
+  orderId    String
+  order      Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  type       PhotoType
+  url        String
+  mime       String?
+  sizeBytes  Int?
+  uploadedAt DateTime  @default(now())
+
+  @@index([orderId])
+}
+
+// ── WhatsApp notifications ───────────────────────────────────────────
+//
+// Messages are sent on status changes (RECEIVED/INSPECTION/IN_REPAIR/
+// READY_FOR_RETURN) and via manual admin/shop action. Every outbound
+// attempt is persisted whether or not the provider succeeded; retries
+// append a new row rather than mutating the original.
+
+enum WhatsappStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum WhatsappTrigger {
+  ORDER_CREATED
+  ARRIVED_AT_WORKSHOP
+  APPROVAL_REQUEST
+  APPROVAL_CONFIRMED
+  APPROVAL_REJECTED
+  REPAIR_STARTED
+  REPAIR_COMPLETED
+  READY_FOR_PICKUP
+  MANUAL
+}
+
+model WhatsappMessage {
+  id               String          @id @default(cuid())
+  orderId          String
+  order            Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  phone            String
+  message          String
+  status           WhatsappStatus  @default(PENDING)
+  trigger          WhatsappTrigger @default(MANUAL)
+  providerResponse String?
+  attempt          Int             @default(1)
+  sentAt           DateTime?
+  createdAt        DateTime        @default(now())
+
+  @@index([orderId])
+  @@index([status])
+}

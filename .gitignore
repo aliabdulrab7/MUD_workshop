@@ -1,0 +1,20 @@
+node_modules
+dist
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Server
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Prisma generated client
+**/node_modules/.prisma
+**/node_modules/@prisma/client
+
+# OS / editor
+.DS_Store
+.idea
+.vscode
+*.log

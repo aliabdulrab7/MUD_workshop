@@ -1,0 +1,9 @@
+-- AUTO_PRIORITY_ENGINE.md: add priorityScore + HIGH/URGENT enum values.
+
+ALTER TYPE "Priority" ADD VALUE IF NOT EXISTS 'HIGH';
+ALTER TYPE "Priority" ADD VALUE IF NOT EXISTS 'URGENT';
+
+ALTER TABLE "Order"
+  ADD COLUMN IF NOT EXISTS "priorityScore" INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS "Order_priorityScore_idx" ON "Order" ("priorityScore" DESC);
